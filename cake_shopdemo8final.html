@@ -1,0 +1,1454 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Cake Shop</title>
+<style>
+  html,body{margin:0;height:100%;background:#ffeef3;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{max-width:100vw;max-height:100vh;touch-action:manipulation}
+</style>
+</head>
+<body>
+<canvas id="game" width="480" height="800"></canvas>
+<script>
+"use strict";
+const cvs=document.getElementById("game");
+const ctx=cvs.getContext("2d");
+const W=480,H=800;
+
+const FLOOR_Y=455, WOOD_Y=375;
+const SHELF1_Y=320, SHELF2_Y=245, COUNTER_Y=612;
+const DAY_LEN=60, SHOP_LEN=30;
+const TABLE={x:62, topY:560};
+const MAT={x:452,y:592};
+const SEATS=[165,265,365];
+const POUF_TOP=546;
+const PS=1.45;
+const OUT="#2b2b2b";
+const POT_SHELF_Y=214;
+
+// ---------- Товары: партии по 5 штук ----------
+const CAKES=[
+  {name:"Печенье",  emoji:"🍪", sell:6,  buy:3},
+  {name:"Пончик",   emoji:"🍩", sell:8,  buy:4},
+  {name:"Круассан", emoji:"🥐", sell:12, buy:6},
+  {name:"Кекс",     emoji:"🧁", sell:15, buy:7},
+  {name:"Торт",     emoji:"🎂", sell:25, buy:12}
+];
+CAKES.forEach((c,i)=>{c.x=48+i*96; c.kind="base"; c.shelfY=SHELF1_Y; c.stock=5;});
+
+const EXTRA=[
+  {name:"Крендель", emoji:"🥨", sell:18, buy:10},
+  {name:"Вафля",    emoji:"🧇", sell:28, buy:16},
+  {name:"Пудинг",   emoji:"🍮", sell:34, buy:20},
+  {name:"Пирожное", emoji:"🍰", sell:50, buy:28}
+];
+EXTRA.forEach((e,i)=>{e.kind="extra"; e.shelfY=SHELF2_Y; e.x=48+i*96; e.stock=0;});
+const ALL=CAKES.concat(EXTRA);
+
+let money=0, served=0, started=false, shake=0;
+let phase="day", dayNum=1, phaseTime=DAY_LEN;
+let customers=[], coins=[], flashes=[];
+let spawnTimer=4, last=0;
+let tablet=null;
+let havePalm=false, havePainting=false, haveCarpet=false, havePost=false;
+let haveBowl=false;
+const catBowl={x:462,y:568,food:false};
+let catFood=0;
+let cats=[], lastInviteDay=-10;
+
+const P_SKIN=["#f8d5b5","#efb78e","#d29a6b","#9a6440"];
+const HAIR_BY_SKIN=[
+  ["#3b2a1e","#7b4a2d","#c98a3e","#23233a","#d9b24a","#e07a5f","#111111","#8a6a3a"],
+  ["#3b2a1e","#7b4a2d","#23233a","#111111","#8a5a2a","#b5651d","#4a2c14"],
+  ["#23233a","#3b2a1e","#111111","#6b3f1d","#8a5a2a","#4a2c14"],
+  ["#1a0f08","#23233a","#111111","#3b2a1e","#4a2c14","#2f2416"]
+];
+const DYED_HAIR=["#4a7cff","#8b5cf6","#ff6fa5","#3fb27f","#e0344a"];
+const P_SHIRT=["#f28ba8","#8fd0ea","#b7e3a0","#f7c96b","#c9a7ea","#f2937e","#9fd8cb","#ffd6a5","#a0c8ff","#f6b8c4"];
+const P_PANTS=["#4a5a7a","#6b4a3a","#3e6b5a","#5a4a6b","#37474f","#7d5a44"];
+
+const CAT_COLORS=[
+  {col:"#c98a3e",dark:"#a9552f",stripes:true},
+  {col:"#9a6440",dark:"#7a4a12",stripes:true},
+  {col:"#3b2a1e",dark:"#1a0f08",stripes:false},
+  {col:"#f8d5b5",dark:"#d29a6b",stripes:true},
+  {col:"#111111",dark:"#111111",stripes:false},
+  {col:"#ffffff",dark:"#efe0d2",stripes:false}
+];
+
+function anyFood(){return ALL.some(i=>i.stock>0);}
+function freeSeat(){
+  const t=new Set(customers.filter(c=>c.seat!==null).map(c=>c.seat));
+  for(let i=0;i<SEATS.length;i++)if(!t.has(i))return i;
+  return -1;
+}
+function pickWant(){
+  const pool=ALL.filter(i=>i.stock>0);
+  return pool[Math.floor(Math.random()*pool.length)];
+}
+function makeGuest(seat){
+  const si=Math.floor(Math.random()*P_SKIN.length);
+  const skin=P_SKIN[si];
+  let hair=HAIR_BY_SKIN[si][Math.floor(Math.random()*HAIR_BY_SKIN[si].length)];
+  if(Math.random()<0.12)hair=DYED_HAIR[Math.floor(Math.random()*DYED_HAIR.length)];
+  let shirt=P_SHIRT[Math.floor(Math.random()*P_SHIRT.length)];
+  if(shirt.toLowerCase()===hair.toLowerCase())shirt=P_SHIRT[(P_SHIRT.indexOf(shirt)+1)%P_SHIRT.length];
+  return {x:W+70,seat:seat,stopX:SEATS[seat],item:pickWant(),skin:skin,hair:hair,
+    shirt:shirt,pants:P_PANTS[Math.floor(Math.random()*P_PANTS.length)],
+    style:Math.floor(Math.random()*6),shirtStyle:Math.floor(Math.random()*3),
+    cardigan:Math.random()<0.35,patience:10,state:"walk",timer:0,bob:Math.random()*6,vip:false};
+}
+function spawnCustomer(){
+  const s=freeSeat();
+  if(s<0)return;
+  customers.push(makeGuest(s));
+}
+function spawnVIP(){
+  const s=freeSeat();
+  if(s<0)return false;
+  const pool=ALL.filter(i=>i.stock>0);
+  if(!pool.length)return false;
+  const orders=[];
+  for(let i=0;i<3;i++)orders.push(pool[Math.floor(Math.random()*pool.length)]);
+  const si=Math.floor(Math.random()*P_SKIN.length);
+  customers.push({x:W+70,seat:s,stopX:SEATS[s],vip:true,orders:orders,oi:0,
+    skin:P_SKIN[si],hair:"#111111",shirt:"#111111",pants:"#111111",
+    style:0,shirtStyle:2,cardigan:false,patience:12,state:"walk",timer:0,bob:0});
+  return true;
+}
+
+function serve(item){
+  const w=customers.filter(c=>c.state==="wait").sort((a,b)=>a.x-b.x);
+  if(!w.length)return;
+  const cust=w[0];
+  const want=cust.vip?cust.orders[cust.oi]:cust.item;
+  if(want===item){
+    if(item.stock<=0){shake=0.15;return;}
+    item.stock--;
+    money+=item.sell; served++;
+    for(let n=0;n<3;n++)coins.push({x:cust.x,y:540,t:0,delay:n*0.12});
+    if(cust.vip){
+      cust.oi++;
+      if(cust.oi>=cust.orders.length){cust.state="happy";cust.timer=0.9;cust.seat=null;}
+      else cust.patience=12;
+    }else{
+      cust.state="happy";cust.timer=0.9;cust.seat=null;
+    }
+  }else{
+    cust.patience-=2.5;
+    shake=0.25;
+    flashes.push({x:item.x,y:item.shelfY,t:0.35});
+  }
+}
+
+function buyFoodBatch(item){
+  if(money<item.buy||item.stock>=5){shake=0.25;return;}
+  money-=item.buy;
+  item.stock=5;
+}
+
+function buyFurniture(name){
+  const cost={palm:60,painting:80,carpet:100}[name];
+  const owned={palm:havePalm,painting:havePainting,carpet:haveCarpet}[name];
+  if(owned||money<cost){shake=0.25;return;}
+  money-=cost;
+  if(name==="palm")havePalm=true;
+  if(name==="painting")havePainting=true;
+  if(name==="carpet")haveCarpet=true;
+}
+function buyCat(){
+  if(dayNum<3){shake=0.25;return;}
+  if(cats.length>=3||money<60){shake=0.25;return;}
+  money-=60;
+  const cc=CAT_COLORS[Math.floor(Math.random()*CAT_COLORS.length)];
+  cats.push({x:100+cats.length*110,y:505+Math.random()*40,col:cc.col,dark:cc.dark,
+    stripes:cc.stripes,state:"pause",timer:1+Math.random()*2,bob:Math.random()*6,
+    tx:200,ateToday:false});
+}
+function buyCatFood(){
+  if(money<5){shake=0.25;return;}
+  money-=5;
+  haveBowl=true;
+  catFood+=2;
+  if(!catBowl.food){catFood--;catBowl.food=true;}
+}
+function buyPost(){
+  if(havePost||money<25){shake=0.25;return;}
+  money-=25;havePost=true;
+}
+
+function fmt(t){t=Math.max(0,Math.ceil(t));return Math.floor(t/60)+":"+String(t%60).padStart(2,"0");}
+
+function updateCat(c,dt){
+  c.bob+=dt*4;
+  if(c.state==="wander"){
+    const d=c.tx-c.x;
+    if(Math.abs(d)<4){c.state="pause";c.timer=1+Math.random()*2;}
+    else c.x+=Math.sign(d)*40*dt;
+  }else if(c.state==="pause"){
+    c.timer-=dt;
+    if(c.timer<=0){
+      const r=Math.random();
+      if(r<0.3){c.state="groom";c.timer=2;}
+      else if(r<0.45){c.state="sleep";c.timer=4;}
+      else{c.state="wander";c.tx=40+Math.random()*390;}
+    }
+  }else if(c.state==="groom"){c.timer-=dt;if(c.timer<=0){c.state="pause";c.timer=1;}}
+  else if(c.state==="sleep"){c.timer-=dt;if(c.timer<=0){c.state="pause";c.timer=1;}}
+  else if(c.state==="toBowl"){
+    const t=catBowl.x-46;
+    if(Math.abs(c.x-t)<5){c.state="eat";c.timer=2.2;}
+    else c.x+=Math.sign(t-c.x)*55*dt;
+  }else if(c.state==="eat"){
+    c.timer-=dt;
+    if(c.timer<=0){
+      catBowl.food=false;c.ateToday=true;
+      if(catFood>0){catFood--;catBowl.food=true;}
+      c.state="groom";c.timer=2;
+    }
+  }else if(c.state==="happy"){c.timer-=dt;if(c.timer<=0){c.state="wander";c.tx=40+Math.random()*390;}}
+  if(c.state==="wander"&&catBowl.food&&!c.ateToday&&Math.random()<dt*0.5)c.state="toBowl";
+  c.x=Math.max(30,Math.min(450,c.x));
+}
+
+function update(dt){
+  if(shake>0)shake-=dt;
+  if(tablet)return;
+  if(phase==="day"){
+    phaseTime-=dt;
+    if(phaseTime<=0){customers=[];phase="shop";phaseTime=SHOP_LEN;return;}
+    spawnTimer-=dt;
+    if(spawnTimer<=0){
+      if(anyFood()&&freeSeat()>=0)spawnCustomer();
+      spawnTimer=4+Math.random()*4;
+    }
+    for(const c of customers){
+      c.bob+=dt*5;
+      if(c.state==="walk"){
+        if(c.x<=c.stopX){c.x=c.stopX;c.state="wait";}
+        else c.x-=130*dt;
+      }else if(c.state==="wait"){
+        c.patience-=dt;
+        if(c.patience<=0){c.state="leave";c.seat=null;}
+      }else if(c.state==="happy"){
+        c.timer-=dt;
+        if(c.timer<=0){c.state="leave";c.seat=null;}
+      }else if(c.state==="leave"){
+        c.x+=150*dt;
+        if(c.x>W+80)c.dead=true;
+      }
+    }
+    customers=customers.filter(c=>!c.dead);
+    for(const c of cats)updateCat(c,dt);
+  }else{
+    phaseTime-=dt;
+    if(phaseTime<=0){
+      dayNum++;
+      phase="day";phaseTime=DAY_LEN;spawnTimer=3;
+      for(const c of cats)c.ateToday=false;
+    }
+  }
+  for(const p of coins)p.t+=dt;
+  coins=coins.filter(p=>p.t<p.delay+0.7);
+  for(const f of flashes)f.t-=dt;
+  flashes=flashes.filter(f=>f.t>0);
+}
+
+// ---------- Рисование ----------
+function rr(x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+
+function drawWall(){
+  for(let x=0;x<W;x+=40){
+    ctx.fillStyle=(x/40)%2?"#ffeef3":"#ffd9e6";
+    ctx.fillRect(x,0,40,WOOD_Y);
+  }
+  ctx.fillStyle="#d9a06b";
+  ctx.fillRect(0,WOOD_Y,W,FLOOR_Y-WOOD_Y);
+  ctx.fillStyle="rgba(0,0,0,0.12)";
+  for(let y=WOOD_Y+16;y<FLOOR_Y;y+=18)ctx.fillRect(0,y,W,2);
+  ctx.fillStyle="rgba(0,0,0,0.08)";
+  for(let y=WOOD_Y,i=0;y<FLOOR_Y;y+=18,i++){
+    ctx.fillRect((i%2?60:180),y,3,18);
+  }
+  ctx.fillStyle="rgba(0,0,0,0.1)";
+  ctx.fillRect(0,WOOD_Y,W,4);
+}
+
+function drawSign(){
+  ctx.fillStyle="#ffffff";
+  rr(20,48,118,54,10); ctx.fill();
+  ctx.strokeStyle="#7ec8e3"; ctx.lineWidth=4; ctx.stroke();
+  ctx.fillStyle="#ff7fb0"; ctx.textAlign="center";
+  ctx.font="bold 13px Arial, sans-serif";
+  ctx.fillText("Cake shop",79,74);
+  ctx.font="16px serif";
+  ctx.fillText("🧁",79,94);
+}
+
+function drawPotShelf(){
+  ctx.fillStyle="#a9673a";
+  ctx.fillRect(30,POT_SHELF_Y,206,10);
+  ctx.fillStyle="#8a5220";
+  ctx.fillRect(44,POT_SHELF_Y+10,8,14);
+  ctx.fillRect(214,POT_SHELF_Y+10,8,14);
+  let px=72;
+  ctx.fillStyle="#c96f4a";
+  ctx.beginPath();
+  ctx.moveTo(px-20,POT_SHELF_Y-28); ctx.lineTo(px+20,POT_SHELF_Y-28);
+  ctx.lineTo(px+14,POT_SHELF_Y); ctx.lineTo(px-14,POT_SHELF_Y);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle="#a9552f"; ctx.lineWidth=2; ctx.stroke();
+  ctx.fillStyle="#efe0d2"; ctx.fillRect(px-22,POT_SHELF_Y-34,44,8);
+  ctx.strokeStyle="#a9552f"; ctx.stroke();
+  ctx.strokeStyle="#5f8f4f"; ctx.lineWidth=3;
+  for(const [dx,dy] of [[-8,-26],[0,-34],[8,-24]]){
+    ctx.beginPath(); ctx.moveTo(px,POT_SHELF_Y-30); ctx.lineTo(px+dx,POT_SHELF_Y-30+dy); ctx.stroke();
+  }
+  for(const [dx,dy] of [[-8,-26],[0,-34],[8,-24]]){
+    for(const s of[-1,1]){
+      ctx.fillStyle="#ff9ec4";
+      ctx.beginPath();
+      ctx.ellipse(px+dx+s*5,POT_SHELF_Y-30+dy,4.5,4.5,0,0,7);
+      ctx.fill();
+      ctx.strokeStyle="#e07aa2"; ctx.lineWidth=1.2; ctx.stroke();
+    }
+    ctx.fillStyle="#ffe07a";
+    ctx.beginPath(); ctx.arc(px+dx,POT_SHELF_Y-30+dy,3,0,7); ctx.fill();
+  }
+  px=158;
+  ctx.fillStyle="#c96f4a";
+  ctx.beginPath();
+  ctx.moveTo(px-17,POT_SHELF_Y-24); ctx.lineTo(px+17,POT_SHELF_Y-24);
+  ctx.lineTo(px+12,POT_SHELF_Y); ctx.lineTo(px-12,POT_SHELF_Y);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle="#a9552f"; ctx.stroke();
+  ctx.fillStyle="#efe0d2"; ctx.fillRect(px-19,POT_SHELF_Y-30,38,8);
+  ctx.strokeStyle="#a9552f"; ctx.stroke();
+  ctx.fillStyle="#6fae5c";
+  ctx.beginPath(); ctx.ellipse(px,POT_SHELF_Y-38,9,13,0,0,7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(px-10,POT_SHELF_Y-32,6,9,-0.5,0,7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(px+10,POT_SHELF_Y-32,6,9,0.5,0,7); ctx.fill();
+  ctx.strokeStyle="#4d8a44"; ctx.lineWidth=1.5;
+  ctx.beginPath(); ctx.moveTo(px,POT_SHELF_Y-24); ctx.lineTo(px,POT_SHELF_Y-46); ctx.stroke();
+  // пачка корма для кота — на полке между вазонами
+  if(catFood>0){
+    ctx.fillStyle="#efe0d2";
+    rr(104,POT_SHELF_Y-20,30,20,4); ctx.fill();
+    ctx.strokeStyle="#a9552f"; ctx.lineWidth=1.5; ctx.stroke();
+    ctx.fillStyle="#c96f4a";
+    ctx.fillRect(104,POT_SHELF_Y-20,30,6);
+    ctx.strokeStyle="#a9552f"; ctx.strokeRect(104,POT_SHELF_Y-20,30,6);
+    ctx.fillStyle="#8a6a4a"; ctx.textAlign="center";
+    ctx.font="10px serif";
+    ctx.fillText("🐾",119,POT_SHELF_Y-5);
+  }
+}
+
+function drawClock(){
+  const cx=214, cy=POT_SHELF_Y-23, r=17;
+  ctx.strokeStyle="#e08aab"; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.moveTo(cx-9,cy+13); ctx.lineTo(cx-13,cy+23); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx+9,cy+13); ctx.lineTo(cx+13,cy+23); ctx.stroke();
+  ctx.fillStyle="#e08aab";
+  ctx.beginPath(); ctx.arc(cx-10,cy-16,5.5,0,7); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx+10,cy-16,5.5,0,7); ctx.fill();
+  ctx.fillStyle="#fff6e8";
+  ctx.beginPath(); ctx.arc(cx,cy,r,0,7); ctx.fill();
+  ctx.strokeStyle="#e08aab"; ctx.lineWidth=3; ctx.stroke();
+  ctx.fillStyle="#d99ab2";
+  for(let i=0;i<12;i++){
+    const a=i*Math.PI/6-Math.PI/2;
+    ctx.beginPath();
+    ctx.arc(cx+Math.cos(a)*14,cy+Math.sin(a)*14,1.2,0,7);
+    ctx.fill();
+  }
+  let hours;
+  if(phase==="day"){
+    hours=9+(1-phaseTime/DAY_LEN)*12;
+  }else{
+    hours=23.5;
+  }
+  const hA=((hours%12)/12)*2*Math.PI-Math.PI/2;
+  const mins=phase==="day"?Math.floor((hours%12)*60):30;
+  const mA=(mins/60)*2*Math.PI-Math.PI/2;
+  ctx.strokeStyle="#7a4a12"; ctx.lineWidth=2.5;
+  ctx.beginPath();
+  ctx.moveTo(cx,cy);
+  ctx.lineTo(cx+Math.cos(hA)*8.5,cy+Math.sin(hA)*8.5);
+  ctx.stroke();
+  ctx.lineWidth=1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx,cy);
+  ctx.lineTo(cx+Math.cos(mA)*12.5,cy+Math.sin(mA)*12.5);
+  ctx.stroke();
+  ctx.fillStyle="#e08aab";
+  ctx.beginPath(); ctx.arc(cx,cy,2,0,7); ctx.fill();
+}
+
+function drawPainting(){
+  ctx.fillStyle="#8a5220";
+  rr(143,109,50,52,5); ctx.fill();
+  ctx.strokeStyle="#a9673a"; ctx.lineWidth=2; ctx.stroke();
+  ctx.fillStyle="#f7ecd9";
+  rr(149,115,38,40,3); ctx.fill();
+  ctx.textAlign="center";
+  ctx.font="22px serif";
+  ctx.fillText("🍑",168,145);
+}
+
+function bow(cx,cy,s){
+  ctx.fillStyle="#ff9ec4";
+  ctx.beginPath();
+  ctx.moveTo(cx,cy); ctx.lineTo(cx-11*s,cy-7*s); ctx.lineTo(cx-11*s,cy+7*s);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx,cy); ctx.lineTo(cx+11*s,cy-7*s); ctx.lineTo(cx+11*s,cy+7*s);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle="#f7749f";
+  ctx.beginPath(); ctx.arc(cx,cy,3.6*s,0,7); ctx.fill();
+}
+
+function drawWindow(){
+  const x=250,y=48,w=205,h=160;
+  ctx.fillStyle="#d6ecff";
+  rr(x,y,w,h,10); ctx.fill();
+  ctx.strokeStyle="#9fd0ea"; ctx.lineWidth=3;
+  rr(x-9,y-9,w+18,h+18,12); ctx.stroke();
+  ctx.fillStyle="#ffe9a8";
+  ctx.beginPath(); ctx.arc(x+48,y+50,16,0,7); ctx.fill();
+  ctx.fillStyle="#ffffff";
+  ctx.beginPath(); ctx.arc(x+140,y+92,14,0,7); ctx.fill();
+  ctx.beginPath(); ctx.arc(x+156,y+86,11,0,7); ctx.fill();
+  ctx.strokeStyle="#ffffff"; ctx.lineWidth=7;
+  ctx.beginPath();
+  ctx.moveTo(x+w/2,y); ctx.lineTo(x+w/2,y+h);
+  ctx.moveTo(x,y+h/2); ctx.lineTo(x+w,y+h/2);
+  ctx.stroke();
+  const cy=y+h*0.55;
+  ctx.fillStyle="#a5d8f0";
+  ctx.beginPath();
+  ctx.moveTo(x-18,y-6); ctx.lineTo(x+12,y-6);
+  ctx.lineTo(x+2,cy); ctx.lineTo(x-6,y+h+6); ctx.lineTo(x-18,y+h+6);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle="#7fb8d8"; ctx.lineWidth=2; ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x+w+18,y-6); ctx.lineTo(x+w-12,y-6);
+  ctx.lineTo(x+w-2,cy); ctx.lineTo(x+w+6,y+h+6); ctx.lineTo(x+w+18,y+h+6);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle="#a5d8f0";
+  rr(x-8,y-8,w+16,26,8); ctx.fill();
+  ctx.strokeStyle="#7fb8d8"; ctx.stroke();
+  bow(x+30,y+5,0.9);
+  bow(x+w/2,y-4,1.1);
+  bow(x+w-30,y+5,0.9);
+  bow(x+2,cy,1.1);
+  bow(x+w-2,cy,1.1);
+}
+
+function drawShelf(y,items){
+  ctx.fillStyle="#b3702f";
+  ctx.fillRect(14,y+38,W-28,16);
+  ctx.fillStyle="#8a5220";
+  ctx.fillRect(14,y+54,W-28,6);
+  ctx.textAlign="center";
+  for(const it of items){
+    ctx.globalAlpha=it.stock<=0?0.4:1;
+    ctx.font="52px serif";
+    ctx.fillText(it.emoji,it.x,y+30);
+    ctx.globalAlpha=1;
+    ctx.fillStyle="#fffbe8";
+    rr(it.x-32,y+64,64,26,8); ctx.fill();
+    ctx.strokeStyle="#c98a3e"; ctx.lineWidth=2; ctx.stroke();
+    ctx.fillStyle="#7a4a12";
+    ctx.font="bold 16px Arial";
+    ctx.fillText(it.sell+"$ ×"+it.stock,it.x,y+83);
+  }
+}
+
+function drawCarpet(){
+  ctx.fillStyle="#ffd9e6";
+  rr(96,538,346,42,10); ctx.fill();
+  ctx.strokeStyle="#ffb3cd"; ctx.lineWidth=3; ctx.stroke();
+  ctx.strokeStyle="rgba(255,255,255,0.8)"; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(106,559); ctx.lineTo(432,559); ctx.stroke();
+}
+
+function drawPost(){
+  const x=444, baseY=552;
+  ctx.fillStyle="#efe0d2";
+  rr(x-34,baseY-30,68,32,8); ctx.fill();
+  ctx.strokeStyle="#c98a3e"; ctx.lineWidth=2; ctx.stroke();
+  ctx.fillStyle="#f3b6cf";
+  ctx.beginPath();
+  ctx.moveTo(x-38,baseY-30); ctx.lineTo(x-30,baseY-44); ctx.lineTo(x+30,baseY-44); ctx.lineTo(x+38,baseY-30);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle="#e08aab"; ctx.lineWidth=2; ctx.stroke();
+  ctx.fillStyle="#5a3b2e";
+  ctx.beginPath(); ctx.arc(x,baseY-14,9,0,Math.PI); ctx.fill();
+  ctx.fillStyle="#8a6a4a"; ctx.textAlign="center";
+  ctx.font="10px serif";
+  ctx.fillText("🐾",x-20,baseY-16);
+  ctx.fillStyle="#efe0d2";
+  rr(x-7,baseY-100,14,58,5); ctx.fill();
+  ctx.strokeStyle="#c98a3e"; ctx.lineWidth=1.5; ctx.stroke();
+  ctx.strokeStyle="rgba(0,0,0,0.18)"; ctx.lineWidth=1.5;
+  for(let yy=baseY-96;yy<baseY-46;yy+=6){
+    ctx.beginPath(); ctx.moveTo(x-7,yy); ctx.lineTo(x+7,yy); ctx.stroke();
+  }
+  ctx.fillStyle="#efe0d2";
+  ctx.beginPath(); ctx.ellipse(x,baseY-102,20,6,0,0,7); ctx.fill();
+  ctx.strokeStyle="#c98a3e"; ctx.stroke();
+  ctx.strokeStyle="#c98a3e"; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(x,baseY-106); ctx.lineTo(x,baseY-124); ctx.stroke();
+  ctx.fillStyle="#ff9ec4";
+  ctx.beginPath(); ctx.arc(x,baseY-128,5,0,7); ctx.fill();
+  ctx.strokeStyle="#e07aa2"; ctx.stroke();
+}
+
+function drawBowl(){
+  const x=catBowl.x, y=catBowl.y;
+  ctx.fillStyle="rgba(0,0,0,0.1)";
+  ctx.beginPath(); ctx.ellipse(x,y+7,16,4,0,0,7); ctx.fill();
+  if(catBowl.food){
+    ctx.fillStyle="#c98a3e";
+    ctx.beginPath(); ctx.ellipse(x,y-2,12,4,0,0,7); ctx.fill();
+    ctx.fillStyle="#a9552f";
+    for(const d of[[-6,-2],[0,-4],[6,-2],[-2,0],[3,0]]){
+      ctx.beginPath(); ctx.arc(x+d[0],y+d[1],2,0,7); ctx.fill();
+    }
+  }
+  ctx.fillStyle="#7ec8e3";
+  ctx.beginPath(); ctx.ellipse(x,y,15,6,0,0,Math.PI); ctx.fill();
+  ctx.fillStyle="#a5d8f0";
+  ctx.beginPath(); ctx.ellipse(x,y-1,12,4,0,0,Math.PI); ctx.fill();
+  ctx.strokeStyle="#7fb8d8"; ctx.lineWidth=1.5;
+  ctx.beginPath(); ctx.ellipse(x,y,15,6,0,0,Math.PI); ctx.stroke();
+}
+
+function drawMat(){
+  const cx=MAT.x, cy=MAT.y, m=0.85;
+  const parts=[[cx-26*m,cy+3,15*m],[cx-9*m,cy-6,19*m],[cx+12*m,cy-3,17*m],[cx+28*m,cy+5,12*m],[cx+2*m,cy+8,21*m]];
+  ctx.fillStyle="#ffb3cd";
+  for(const p of parts){ctx.beginPath();ctx.arc(p[0],p[1],p[2]+3,0,7);ctx.fill();}
+  ctx.fillStyle="#ffffff";
+  for(const p of parts){ctx.beginPath();ctx.arc(p[0],p[1],p[2],0,7);ctx.fill();}
+  ctx.fillStyle="#ff6fa5";
+  ctx.font="bold italic 14px Arial";
+  ctx.textAlign="center";
+  ctx.fillText("welcome",cx,cy+5);
+}
+
+function drawPoufs(){
+  for(const sx of SEATS){
+    ctx.fillStyle="#8a5a2e";
+    rr(sx-42,POUF_TOP+20,9,16,3); ctx.fill();
+    rr(sx+33,POUF_TOP+20,9,16,3); ctx.fill();
+    ctx.fillStyle="#ffe98a";
+    rr(sx-52,POUF_TOP-10,104,32,11); ctx.fill();
+    ctx.strokeStyle="#e8c94f"; ctx.lineWidth=2.5; ctx.stroke();
+    ctx.strokeStyle="rgba(214,178,60,0.6)";
+    ctx.beginPath();
+    ctx.moveTo(sx-44,POUF_TOP-4); ctx.lineTo(sx+44,POUF_TOP-4);
+    ctx.stroke();
+    ctx.fillStyle="#fff3b0";
+    rr(sx-49,POUF_TOP-14,98,12,6); ctx.fill();
+  }
+}
+
+function drawPalm(){
+  const px=44, baseY=578;
+  ctx.fillStyle="#c96f4a";
+  ctx.beginPath();
+  ctx.moveTo(px-26,baseY-34); ctx.lineTo(px+26,baseY-34);
+  ctx.lineTo(px+19,baseY); ctx.lineTo(px-19,baseY);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle="#a9552f"; ctx.lineWidth=2; ctx.stroke();
+  ctx.fillStyle="#efe0d2"; ctx.fillRect(px-28,baseY-40,56,8);
+  ctx.strokeStyle="#a9552f"; ctx.stroke();
+  ctx.strokeStyle="#a9673a"; ctx.lineWidth=11; ctx.lineCap="round";
+  ctx.beginPath();
+  ctx.moveTo(px-6,baseY-40);
+  ctx.quadraticCurveTo(px+6,baseY-70,px-2,baseY-105);
+  ctx.stroke();
+  ctx.strokeStyle="rgba(0,0,0,0.12)"; ctx.lineWidth=1.5;
+  for(let i=0;i<4;i++){
+    const yy=baseY-48-i*15;
+    const xx=px-6+(i%2?4:2)-i*0.5;
+    ctx.beginPath(); ctx.moveTo(xx-5,yy); ctx.lineTo(xx+5,yy); ctx.stroke();
+  }
+  const tx=px-2, ty=baseY-105;
+  ctx.strokeStyle="#4d8a44"; ctx.lineWidth=2;
+  ctx.fillStyle="#6fae5c";
+  const leaves=[[0,-1,52],[1,-0.9,50],[2,-0.6,48],[-1,-0.9,50],[-2,-0.6,48],[1.4,-0.2,44],[-1.4,-0.2,44]];
+  for(const L of leaves){
+    const ex=tx+L[0]*L[2], ey=ty+L[1]*L[2]*0.55;
+    ctx.beginPath();
+    ctx.moveTo(tx,ty);
+    ctx.quadraticCurveTo(tx+L[0]*L[2]*0.5,ty-18,ex,ey);
+    ctx.quadraticCurveTo(tx+L[0]*L[2]*0.55,ty-2,tx,ty);
+    ctx.closePath(); ctx.fill();
+    ctx.stroke();
+  }
+  ctx.fillStyle="#8a5220";
+  ctx.beginPath(); ctx.arc(tx-8,ty+2,6,0,7); ctx.fill();
+  ctx.beginPath(); ctx.arc(tx+7,ty+3,5.5,0,7); ctx.fill();
+  ctx.strokeStyle="#a9552f"; ctx.lineWidth=1; ctx.stroke();
+  // глазки и улыбка на стволе
+  const ex1=px-8, ex2=px+4, ey=baseY-62;
+  ctx.fillStyle="#2b2b2b";
+  ctx.beginPath(); ctx.arc(ex1,ey,2.2,0,7); ctx.fill();
+  ctx.beginPath(); ctx.arc(ex2,ey,2.2,0,7); ctx.fill();
+  ctx.strokeStyle="#2b2b2b"; ctx.lineWidth=1.5; ctx.lineCap="round";
+  ctx.beginPath(); ctx.arc(px-2,ey+3,4,0.15,Math.PI-0.15); ctx.stroke();
+}
+
+function drawTable(){
+  ctx.fillStyle="#a9764a";
+  ctx.fillRect(TABLE.x-5,TABLE.topY+8,10,44);
+  ctx.fillStyle="#9c6b3c";
+  ctx.beginPath(); ctx.ellipse(TABLE.x,TABLE.topY+52,34,8,0,0,7); ctx.fill();
+  ctx.fillStyle="#f7ecd9";
+  ctx.beginPath(); ctx.ellipse(TABLE.x,TABLE.topY,66,18,0,0,7); ctx.fill();
+  ctx.strokeStyle="#c98a3e"; ctx.lineWidth=3; ctx.stroke();
+  ctx.strokeStyle="rgba(120,120,120,0.35)"; ctx.lineWidth=1;
+  for(let i=0;i<6;i++){
+    ctx.beginPath();
+    ctx.moveTo(TABLE.x-46+i*4,TABLE.topY-8+i*3);
+    ctx.lineTo(TABLE.x+34-i*6,TABLE.topY-8+i*3);
+    ctx.stroke();
+  }
+}
+
+function drawTablet(){
+  const x=94,y=534,w=32,h=26;
+  ctx.fillStyle="#fff6e8";
+  rr(x-1.5,y-1.5,w+3,h+3,4); ctx.fill();
+  ctx.strokeStyle="#e08aab"; ctx.lineWidth=2; ctx.stroke();
+  ctx.fillStyle="#d6ecff";
+  rr(x,y,w,h,3); ctx.fill();
+  ctx.textAlign="center";
+  ctx.font="13px serif";
+  ctx.fillText("🧁",x+w/2,y+18);
+  ctx.fillStyle="#9fd0ea";
+  ctx.fillRect(x+11,y+h+1,10,2.5);
+}
+
+function drawRegister(){
+  ctx.fillStyle="#f3b6cf";
+  rr(28,504,66,52,8); ctx.fill();
+  ctx.strokeStyle="#e08aab"; ctx.lineWidth=2.5; ctx.stroke();
+  ctx.fillStyle="#e08aab";
+  rr(41,498,40,9,4); ctx.fill();
+  ctx.fillStyle="#ffffff";
+  rr(35,512,52,22,4); ctx.fill();
+  ctx.fillStyle="#c2547e";
+  ctx.font="bold 13px Arial"; ctx.textAlign="center";
+  ctx.fillText(money+"$",61,527);
+  for(let i=0;i<4;i++){
+    ctx.fillStyle=["#ffffff","#fff3b0","#c9f0d8","#bfe0ff"][i];
+    ctx.beginPath(); ctx.arc(43+i*13,546,4.5,0,7); ctx.fill();
+    ctx.strokeStyle="#e08aab"; ctx.lineWidth=1.5; ctx.stroke();
+  }
+}
+
+function drawCounter(){
+  ctx.fillStyle="#9c6b3c";
+  ctx.fillRect(0,COUNTER_Y,W,H-COUNTER_Y);
+  ctx.fillStyle="#7c5330";
+  ctx.fillRect(0,COUNTER_Y,W,10);
+}
+
+// ---------- лицо ----------
+function drawFace(x,y,k,mood){
+  const ex=6.5*k, ey=y-2*k;
+  for(const s of[-1,1]){
+    ctx.fillStyle="#ffffff";
+    ctx.beginPath(); ctx.ellipse(x+s*ex,ey,3.1*k,4*k,0,0,7); ctx.fill();
+    ctx.strokeStyle=OUT; ctx.lineWidth=1; ctx.stroke();
+    ctx.fillStyle="#3a2a20";
+    ctx.beginPath(); ctx.arc(x+s*ex,ey+0.5*k,1.9*k,0,7); ctx.fill();
+    ctx.fillStyle="#ffffff";
+    ctx.beginPath(); ctx.arc(x+s*ex+0.8*k,ey-1.1*k,0.75*k,0,7); ctx.fill();
+  }
+  ctx.strokeStyle=OUT; ctx.lineWidth=1.7*k; ctx.lineCap="round";
+  for(const s of[-1,1]){
+    let innerY, outerY, ctrlY;
+    if(mood==="sad"){
+      innerY=ey-11*k; outerY=ey-7.5*k; ctrlY=ey-14*k;
+    }else if(mood==="worried"){
+      innerY=ey-9.5*k; outerY=ey-9.5*k; ctrlY=ey-13.5*k;
+    }else{
+      innerY=ey-8.5*k; outerY=ey-8*k; ctrlY=ey-11.5*k;
+    }
+    ctx.beginPath();
+    ctx.moveTo(x+s*2.5*k, innerY);
+    ctx.quadraticCurveTo(x+s*6.5*k, ctrlY, x+s*10.5*k, outerY);
+    ctx.stroke();
+  }
+  ctx.strokeStyle=OUT; ctx.lineWidth=1.4*k;
+  ctx.beginPath();
+  ctx.moveTo(x, ey+2.5*k);
+  ctx.quadraticCurveTo(x+2.2*k, ey+4.5*k, x, ey+5.5*k);
+  ctx.stroke();
+  if(mood==="joy"){
+    ctx.fillStyle="rgba(255,120,150,0.45)";
+    for(const s of[-1,1]){
+      ctx.beginPath(); ctx.ellipse(x+s*10.5*k,ey+5*k,3.6*k,2.2*k,0,0,7); ctx.fill();
+    }
+  }
+  ctx.strokeStyle=OUT; ctx.lineWidth=1.8*k; ctx.lineCap="round";
+  const my=ey+10*k;
+  if(mood==="joy"){
+    ctx.fillStyle="#a33a3a";
+    ctx.beginPath();
+    ctx.arc(x,my-1.5*k,4.8*k,0,Math.PI);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle=OUT; ctx.lineWidth=1.2*k; ctx.stroke();
+    ctx.fillStyle="#f28ba8";
+    ctx.beginPath();
+    ctx.ellipse(x,my+2*k,2.3*k,1.4*k,0,0,7); ctx.fill();
+  }else if(mood==="calm"){
+    ctx.beginPath(); ctx.arc(x,my-2.5*k,4.2*k,Math.PI*0.15,Math.PI*0.85); ctx.stroke();
+  }else if(mood==="neutral"){
+    ctx.beginPath(); ctx.moveTo(x-3.5*k,my); ctx.lineTo(x+3.5*k,my); ctx.stroke();
+  }else if(mood==="worried"){
+    ctx.beginPath();
+    ctx.moveTo(x-3.5*k,my);
+    ctx.quadraticCurveTo(x-1.75*k,my-2.2*k,x,my);
+    ctx.quadraticCurveTo(x+1.75*k,my-2.2*k,x+3.5*k,my);
+    ctx.stroke();
+  }else{
+    ctx.beginPath(); ctx.arc(x,my+4*k,4.2*k,Math.PI*1.15,Math.PI*1.85); ctx.stroke();
+  }
+  if(mood==="sad"){
+    ctx.fillStyle="#8fd0ea";
+    ctx.beginPath();
+    ctx.moveTo(x+14*k,ey-9*k);
+    ctx.quadraticCurveTo(x+16.5*k,ey-4*k,x+14*k,ey-2.5*k);
+    ctx.quadraticCurveTo(x+11.5*k,ey-4*k,x+14*k,ey-9*k);
+    ctx.fill();
+  }
+}
+
+function moodOf(c){
+  if(c.state==="happy")return"joy";
+  if(c.patience>6)return"calm";
+  if(c.patience>2.5)return"worried";
+  return"sad";
+}
+
+function drawBubble(c,bx,by){
+  ctx.fillStyle="#fff";
+  rr(bx-58,by-52,116,56,13); ctx.fill();
+  ctx.strokeStyle="#d8b48c"; ctx.lineWidth=2; ctx.stroke();
+  ctx.fillStyle="#fff";
+  ctx.beginPath();
+  ctx.moveTo(bx-7,by+3); ctx.lineTo(bx+7,by+3); ctx.lineTo(bx,by+15);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle="#d8b48c";
+  ctx.beginPath();
+  ctx.moveTo(bx-7,by+3); ctx.lineTo(bx,by+15); ctx.lineTo(bx+7,by+3);
+  ctx.stroke();
+  ctx.fillStyle="#fff";
+  ctx.fillRect(bx-7,by+1,14,4);
+  ctx.fillStyle="#333";
+  ctx.font="bold 13px Arial"; ctx.textAlign="center";
+  if(c.vip){
+    ctx.fillText("Заказ "+(c.oi+1)+"/3:",bx,by-30);
+    ctx.font="22px serif";
+    ctx.fillText(c.orders[c.oi].emoji,bx,by-6);
+    ctx.font="bold 11px Arial";
+    ctx.fillStyle="#7a4a12";
+    ctx.fillText(c.orders[c.oi].name,bx,by+6);
+  }else{
+    ctx.fillText("Хочу "+c.item.name+"!",bx,by-28);
+    ctx.font="22px serif";
+    ctx.fillText(c.item.emoji,bx,by-4);
+  }
+  const wPat=88*Math.max(0,Math.min(c.patience,10))/10;
+  ctx.fillStyle="#eee";
+  rr(bx-44,by-1,88,6,3); ctx.fill();
+  ctx.fillStyle=c.patience>3?"#5cb85c":"#e04b3a";
+  rr(bx-44,by-1,wPat,6,3); ctx.fill();
+}
+
+function drawStrand(x0,y0,dir,k,col){
+  ctx.lineCap="round"; ctx.lineJoin="round";
+  ctx.beginPath();
+  ctx.moveTo(x0,y0);
+  ctx.bezierCurveTo(x0+dir*8*k,y0+11*k, x0-dir*2*k,y0+19*k, x0+dir*2.5*k,y0+27*k);
+  ctx.bezierCurveTo(x0+dir*5*k,y0+31*k, x0+dir*9*k,y0+27.5*k, x0+dir*7.5*k,y0+22.5*k);
+  ctx.strokeStyle=OUT; ctx.lineWidth=3.6*k; ctx.stroke();
+  ctx.strokeStyle=col; ctx.lineWidth=2.1*k; ctx.stroke();
+}
+
+function drawHairCap(px,hy,k,col){
+  ctx.fillStyle=col;
+  ctx.beginPath();
+  ctx.arc(px,hy-2.5*k,19.5*k,Math.PI,0);
+  ctx.lineTo(px+19.5*k,hy-7*k);
+  ctx.quadraticCurveTo(px,hy-15*k,px-19.5*k,hy-7*k);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle=OUT; ctx.lineWidth=2; ctx.lineJoin="round"; ctx.stroke();
+}
+
+function drawHairAll(c,px,hy,k){
+  const col=c.hair;
+  if(c.vip){
+    drawHairCap(px,hy,k,col);
+    ctx.strokeStyle=col; ctx.lineWidth=3*k; ctx.lineCap="round";
+    ctx.beginPath();
+    ctx.moveTo(px-2*k,hy-16*k);
+    ctx.quadraticCurveTo(px+6*k,hy-17*k,px+10*k,hy-12*k);
+    ctx.stroke();
+    return;
+  }
+  if(c.style===4){
+    ctx.fillStyle=col;
+    ctx.beginPath();
+    ctx.moveTo(px-5*k,hy-19*k);
+    ctx.quadraticCurveTo(px-27*k,hy-26*k,px-24*k,hy-6*k);
+    ctx.quadraticCurveTo(px-22*k,hy-15*k,px-2*k,hy-14*k);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle=OUT; ctx.lineWidth=2; ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px-24*k,hy-6*k,3.5*k,0.6,4.5);
+    ctx.strokeStyle=col; ctx.lineWidth=3*k; ctx.stroke();
+  }
+  drawHairCap(px,hy,k,col);
+  if(c.style===1){
+    ctx.fillStyle=col;
+    for(const s of[-1,1]){
+      ctx.beginPath(); ctx.arc(px+s*15*k,hy-17*k,6.5*k,0,7); ctx.fill();
+      ctx.strokeStyle=OUT; ctx.lineWidth=2; ctx.stroke();
+    }
+  }else if(c.style===3){
+    ctx.fillStyle=col;
+    ctx.beginPath(); ctx.arc(px,hy-23*k,6.5*k,0,7); ctx.fill();
+    ctx.strokeStyle=OUT; ctx.lineWidth=2; ctx.stroke();
+    bow(px,hy-30*k,0.7);
+  }else if(c.style===5){
+    ctx.fillStyle=col;
+    for(let i=-3;i<=3;i++){
+      const cy=hy-13*k+Math.abs(i)*1.6*k;
+      ctx.beginPath(); ctx.arc(px+i*5.5*k,cy,4.2*k,0,7); ctx.fill();
+      ctx.strokeStyle=OUT; ctx.lineWidth=1.4; ctx.stroke();
+    }
+  }
+  if(c.style===0||c.style===2){
+    drawStrand(px+16*k,hy-5*k,1,k,col);
+    drawStrand(px-16*k,hy-5*k,-1,k,col);
+  }
+}
+
+function drawTorso(px,ty,k,c){
+  const w=42*k,h=50*k;
+  ctx.fillStyle=c.shirt;
+  rr(px-w/2,ty,w,h,13*k); ctx.fill();
+  if(!c.vip&&c.shirtStyle===1){
+    ctx.save();
+    rr(px-w/2,ty,w,h,13*k); ctx.clip();
+    ctx.fillStyle="rgba(255,255,255,0.5)";
+    for(let yy=ty+8*k;yy<ty+h-2*k;yy+=11*k)ctx.fillRect(px-w/2,yy,w,3.5*k);
+    ctx.restore();
+  }
+  ctx.strokeStyle=OUT; ctx.lineWidth=2.2; ctx.stroke();
+  if(c.vip){
+    ctx.fillStyle="#ffffff";
+    ctx.beginPath();
+    ctx.moveTo(px-8*k,ty+3*k); ctx.lineTo(px+8*k,ty+3*k); ctx.lineTo(px,ty+17*k);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle=OUT; ctx.lineWidth=1; ctx.stroke();
+    for(const s of[-1,1]){
+      ctx.fillStyle="#ffffff";
+      ctx.beginPath();
+      ctx.moveTo(px+s*15*k,ty+3*k); ctx.lineTo(px+s*6*k,ty+3*k);
+      ctx.lineTo(px+s*3.5*k,ty+22*k); ctx.lineTo(px+s*12*k,ty+15*k);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle=OUT; ctx.lineWidth=1; ctx.stroke();
+    }
+    ctx.fillStyle="#e0344a";
+    ctx.beginPath();
+    ctx.moveTo(px-2.5*k,ty+6*k); ctx.lineTo(px+2.5*k,ty+6*k);
+    ctx.lineTo(px+1.5*k,ty+14*k); ctx.lineTo(px,ty+16*k);
+    ctx.lineTo(px-1.5*k,ty+14*k);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle="#ffe07a";
+    ctx.strokeStyle=OUT; ctx.lineWidth=0.8;
+    for(const s of[-1,1]){
+      ctx.beginPath(); ctx.arc(px+s*6*k,ty+26*k,1.8*k,0,7); ctx.fill(); ctx.stroke();
+    }
+  }else if(c.shirtStyle===2){
+    ctx.strokeStyle="rgba(0,0,0,0.35)"; ctx.lineWidth=1.4;
+    ctx.beginPath(); ctx.moveTo(px,ty+6*k); ctx.lineTo(px,ty+h-3*k); ctx.stroke();
+    ctx.fillStyle="#fff8f0"; ctx.strokeStyle=OUT; ctx.lineWidth=1;
+    for(let i=0;i<3;i++){
+      ctx.beginPath(); ctx.arc(px,ty+14*k+i*11*k,2.4*k,0,7); ctx.fill(); ctx.stroke();
+    }
+    ctx.strokeStyle=OUT; ctx.lineWidth=1.6;
+    ctx.beginPath(); ctx.moveTo(px-7*k,ty+2*k); ctx.lineTo(px,ty+9*k); ctx.lineTo(px+7*k,ty+2*k); ctx.stroke();
+  }
+  if(c.cardigan&&!c.vip){
+    ctx.fillStyle="rgba(60,40,60,0.4)";
+    rr(px-w/2,ty,7*k,h,6*k); ctx.fill();
+    rr(px+w/2-7*k,ty,7*k,h,6*k); ctx.fill();
+    ctx.fillStyle="#fff8f0"; ctx.strokeStyle=OUT; ctx.lineWidth=1;
+    for(let i=0;i<3;i++){
+      ctx.beginPath(); ctx.arc(px+w/2-3.5*k,ty+16*k+i*11*k,1.8*k,0,7); ctx.fill(); ctx.stroke();
+    }
+    ctx.strokeStyle="rgba(60,40,60,0.85)"; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(px-10*k,ty+2*k); ctx.lineTo(px-4*k,ty+8*k);
+    ctx.moveTo(px+10*k,ty+2*k); ctx.lineTo(px+4*k,ty+8*k); ctx.stroke();
+  }
+}
+
+function drawGlasses(px,hy,k){
+  ctx.fillStyle="rgba(17,17,17,0.92)";
+  for(const s of[-1,1]){
+    rr(px+s*9.5*k-7*k,hy-8*k,14*k,11*k,4*k); ctx.fill();
+  }
+  ctx.fillRect(px-4*k,hy-6*k,8*k,3*k);
+  ctx.strokeStyle=OUT; ctx.lineWidth=1.2;
+  for(const s of[-1,1]){
+    rr(px+s*9.5*k-7*k,hy-8*k,14*k,11*k,4*k); ctx.stroke();
+  }
+  ctx.strokeStyle="rgba(255,255,255,0.75)"; ctx.lineWidth=1.4*k;
+  ctx.beginPath();
+  ctx.moveTo(px-11.5*k,hy-4.5*k); ctx.lineTo(px-8*k,hy-1.5*k);
+  ctx.moveTo(px+2.5*k,hy-4.5*k); ctx.lineTo(px+6*k,hy-1.5*k);
+  ctx.stroke();
+}
+
+function drawPerson(c){
+  const k=PS;
+  ctx.textAlign="center";
+  const seated=c.state==="wait";
+  let px,sy,fy,hy;
+  if(seated){
+    px=c.x; sy=POUF_TOP-12;
+    hy=sy-68*k;
+    drawBubble(c,px,hy-42*k);
+  }else{
+    px=c.x;
+    const walking=c.state==="walk"||c.state==="leave";
+    const bob=walking?Math.abs(Math.sin(c.bob))*3:Math.sin(c.bob*0.6)*1.2;
+    fy=600-bob;
+    hy=fy-120*k;
+  }
+  if(!seated){
+    ctx.fillStyle="rgba(0,0,0,0.15)";
+    ctx.beginPath(); ctx.ellipse(px,604,23*k,6.5*k,0,0,7); ctx.fill();
+  }
+  if(!c.vip&&c.style===2){
+    ctx.fillStyle=c.hair;
+    const len=seated?64*k:70*k;
+    rr(px-21*k,hy-18*k,42*k,len,14*k); ctx.fill();
+    ctx.strokeStyle=OUT; ctx.lineWidth=2.2; ctx.stroke();
+  }
+  ctx.fillStyle=c.pants;
+  const legY=seated?sy-2:fy-52*k;
+  const legH=seated?20*k:52*k;
+  rr(px-15*k,legY,13*k,legH,5*k); ctx.fill();
+  rr(px+2*k,legY,13*k,legH,5*k); ctx.fill();
+  ctx.strokeStyle=OUT; ctx.lineWidth=2; ctx.stroke();
+  ctx.fillStyle="#5a3b2e";
+  rr(px-18*k,legY+legH-5*k,16*k,8*k,3*k); ctx.fill();
+  rr(px+2*k,legY+legH-5*k,16*k,8*k,3*k); ctx.fill();
+  const ty=seated?sy-50*k:fy-100*k;
+  drawTorso(px,ty,k,c);
+  ctx.fillStyle=c.shirt;
+  rr(px-30*k,ty+6*k,10*k,seated?30*k:34*k,4*k); ctx.fill(); ctx.stroke();
+  rr(px+20*k,ty+6*k,10*k,seated?30*k:34*k,4*k); ctx.fill(); ctx.stroke();
+  ctx.fillStyle=c.skin;
+  ctx.beginPath(); ctx.arc(px-25*k,ty+36*k,4.5*k,0,7); ctx.fill();
+  ctx.beginPath(); ctx.arc(px+25*k,ty+36*k,4.5*k,0,7); ctx.fill();
+  ctx.fillStyle=c.skin;
+  rr(px-5*k,ty-6*k,10*k,8*k); ctx.fill();
+  ctx.fillStyle=c.skin;
+  ctx.beginPath(); ctx.ellipse(px-19*k,hy,4.5*k,6*k,0,0,7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(px+19*k,hy,4.5*k,6*k,0,0,7); ctx.fill();
+  ctx.fillStyle=c.skin;
+  ctx.beginPath(); ctx.arc(px,hy,19*k,0,7); ctx.fill();
+  ctx.strokeStyle=OUT; ctx.lineWidth=2.2; ctx.stroke();
+  drawHairAll(c,px,hy,k);
+  drawFace(px,hy+2*k,k,moodOf(c));
+  if(c.vip)drawGlasses(px,hy,k);
+  if(!seated&&c.state==="happy"){
+    ctx.font=Math.round(30*k)+"px serif";
+    ctx.fillText("💖",px,hy-40*k);
+  }
+}
+
+// ---------- коты ----------
+function drawCat(c){
+  const k=1.6;
+  const x=c.x;
+  const sleeping=c.state==="sleep";
+  const eating=c.state==="eat";
+  const walking=c.state==="wander"||c.state==="toBowl";
+  const bob=walking?Math.abs(Math.sin(c.bob))*2.5:Math.sin(c.bob*0.5);
+  const by=c.y-bob;
+  ctx.fillStyle="rgba(0,0,0,0.12)";
+  ctx.beginPath(); ctx.ellipse(x,c.y+16*k,24*k,5.5*k,0,0,7); ctx.fill();
+  const tw=Math.sin(c.bob*0.8)*7*k;
+  ctx.lineCap="round";
+  ctx.strokeStyle=OUT; ctx.lineWidth=7.2*k;
+  ctx.beginPath();
+  ctx.moveTo(x+15*k,by+6*k);
+  ctx.quadraticCurveTo(x+32*k,by+4*k+tw,x+30*k,by-12*k+tw);
+  ctx.stroke();
+  ctx.strokeStyle=c.col; ctx.lineWidth=4.8*k;
+  ctx.stroke();
+  ctx.fillStyle=c.col;
+  ctx.beginPath(); ctx.ellipse(x,by+4*k,16*k,10.5*k,0,0,7); ctx.fill();
+  ctx.strokeStyle=OUT; ctx.lineWidth=1.6; ctx.stroke();
+  if(c.stripes){
+    ctx.strokeStyle=c.dark; ctx.lineWidth=2.2*k; ctx.globalAlpha=0.55;
+    for(let i=-1;i<=1;i++){
+      ctx.beginPath();
+      ctx.moveTo(x+i*7*k,by-4*k);
+      ctx.quadraticCurveTo(x+i*7*k,by+1*k,x+i*7*k,by+5*k);
+      ctx.stroke();
+    }
+    ctx.globalAlpha=1;
+  }
+  ctx.fillStyle=c.col;
+  ctx.beginPath(); ctx.ellipse(x-8*k,by+13*k,5*k,3.2*k,0,0,7); ctx.fill();
+  ctx.strokeStyle=OUT; ctx.lineWidth=1.2; ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(x+2*k,by+13*k,5*k,3.2*k,0,0,7); ctx.fill();
+  ctx.stroke();
+  const hy=by-11*k+(eating?5*k:0);
+  ctx.fillStyle=c.col;
+  ctx.beginPath();
+  ctx.moveTo(x-10*k,hy-4*k); ctx.lineTo(x-11.5*k,hy-15*k); ctx.lineTo(x-3*k,hy-9*k);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle=OUT; ctx.lineWidth=1.4; ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x+10*k,hy-4*k); ctx.lineTo(x+11.5*k,hy-15*k); ctx.lineTo(x+3*k,hy-9*k);
+  ctx.closePath(); ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle="#f28ba8";
+  ctx.beginPath(); ctx.ellipse(x-8.5*k,hy-10.5*k,2.2*k,1.8*k,0,0,7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(x+8.5*k,hy-10.5*k,2.2*k,1.8*k,0,0,7); ctx.fill();
+  ctx.fillStyle=c.col;
+  ctx.beginPath(); ctx.arc(x,hy,11*k,0,7); ctx.fill();
+  ctx.strokeStyle=OUT; ctx.lineWidth=1.6; ctx.stroke();
+  if(c.stripes){
+    ctx.strokeStyle=c.dark; ctx.lineWidth=1.8*k; ctx.globalAlpha=0.55;
+    ctx.beginPath(); ctx.moveTo(x-3*k,hy-10*k); ctx.lineTo(x-3*k,hy-6*k); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x+3*k,hy-10*k); ctx.lineTo(x+3*k,hy-6*k); ctx.stroke();
+    ctx.globalAlpha=1;
+  }
+  ctx.fillStyle="#ffffff";
+  if(sleeping){
+    ctx.strokeStyle=OUT; ctx.lineWidth=1.6;
+    for(const s of[-1,1]){
+      ctx.beginPath(); ctx.arc(x+s*4.5*k,hy-1*k,2.4*k,Math.PI*0.15,Math.PI*0.85); ctx.stroke();
+    }
+  }else{
+    for(const s of[-1,1]){
+      ctx.beginPath(); ctx.ellipse(x+s*4.5*k,hy-1*k,2.6*k,3.2*k,0,0,7); ctx.fill();
+      ctx.strokeStyle=OUT; ctx.lineWidth=1; ctx.stroke();
+      ctx.fillStyle="#3a2a20";
+      ctx.beginPath(); ctx.arc(x+s*4.5*k,hy-0.4*k,1.5*k,0,7); ctx.fill();
+      ctx.fillStyle="#ffffff";
+      ctx.beginPath(); ctx.arc(x+s*4.5*k+0.6*k,hy-1.4*k,0.6*k,0,7); ctx.fill();
+    }
+  }
+  ctx.fillStyle="#f28ba8";
+  ctx.beginPath();
+  ctx.moveTo(x-1.6*k,hy+3.2*k); ctx.lineTo(x+1.6*k,hy+3.2*k); ctx.lineTo(x,hy+5*k);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle=OUT; ctx.lineWidth=1.1; ctx.lineCap="round";
+  ctx.beginPath();
+  ctx.moveTo(x,hy+5*k);
+  ctx.quadraticCurveTo(x-2*k,hy+7*k,x-3.2*k,hy+6*k);
+  ctx.moveTo(x,hy+5*k);
+  ctx.quadraticCurveTo(x+2*k,hy+7*k,x+3.2*k,hy+6*k);
+  ctx.stroke();
+  ctx.strokeStyle=OUT; ctx.lineWidth=1;
+  for(const s of[-1,1]){
+    ctx.beginPath(); ctx.moveTo(x+s*8*k,hy+2*k); ctx.lineTo(x+s*15*k,hy+0.5*k); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x+s*8*k,hy+4*k); ctx.lineTo(x+s*15*k,hy+5*k); ctx.stroke();
+  }
+  if(sleeping){
+    ctx.fillStyle="#8a6a4a"; ctx.font="bold 15px Arial"; ctx.textAlign="center";
+    ctx.fillText("z z",x+16*k,hy-16*k);
+  }
+  if(eating){
+    ctx.fillStyle="#7a4a12"; ctx.font="bold 13px Arial"; ctx.textAlign="center";
+    ctx.fillText("ням",x,hy-20*k);
+  }
+  if(c.state==="happy"){
+    ctx.font="22px serif"; ctx.textAlign="center";
+    ctx.fillText("💗",x,hy-22*k);
+  }
+}
+
+function drawCoins(){
+  for(const p of coins){
+    if(p.t<p.delay)continue;
+    const t=Math.min(1,(p.t-p.delay)/0.6);
+    const x0=p.x, y0=p.y, x1=61, y1=503;
+    const x=x0+(x1-x0)*t;
+    const y=y0+(y1-y0)*t-Math.sin(t*Math.PI)*60;
+    ctx.font="22px serif"; ctx.textAlign="center";
+    ctx.fillText("🪙",x,y);
+  }
+}
+
+function drawHUD(){
+  ctx.textAlign="left";
+  ctx.fillStyle="rgba(255,255,255,0.8)";
+  rr(12,10,150,38,12); ctx.fill();
+  rr(170,10,140,38,12); ctx.fill();
+  rr(318,10,150,38,12); ctx.fill();
+  ctx.fillStyle="#c2547e"; ctx.font="bold 19px Arial";
+  ctx.fillText("💰 "+money,24,36);
+  ctx.fillStyle="#3f7fa6";
+  const label=phase==="day"?"День "+dayNum:"🌙";
+  ctx.fillText(label+" · "+fmt(phaseTime),182,36);
+  ctx.fillStyle="#7a4a12";
+  ctx.fillText("🧾 "+served,330,36);
+  if(phase==="day"&&!anyFood()){
+    ctx.fillStyle="rgba(255,255,255,0.9)";
+    rr(90,56,300,30,10); ctx.fill();
+    ctx.strokeStyle="#e04b3a"; ctx.lineWidth=2; ctx.stroke();
+    ctx.fillStyle="#e04b3a"; ctx.font="bold 14px Arial"; ctx.textAlign="center";
+    ctx.fillText("Еда закончилась! Жди ночи закупки 🌙",240,76);
+  }
+}
+
+// ---------- панели приложений ----------
+function panelButton(x,y,w,h,label,enabled,accentBg){
+  ctx.fillStyle=enabled?(accentBg||"#7ec8e3"):"rgba(0,0,0,0.22)";
+  rr(x,y,w,h,10); ctx.fill();
+  ctx.strokeStyle=enabled?"#7fb8d8":"rgba(0,0,0,0.3)"; ctx.lineWidth=1.5; ctx.stroke();
+  ctx.fillStyle="#ffffff"; ctx.font="bold 14px Arial"; ctx.textAlign="center";
+  ctx.fillText(label,x+w/2,y+h/2+5);
+}
+
+function drawTabletUI(){
+  ctx.fillStyle="rgba(43,43,43,0.45)";
+  ctx.fillRect(0,0,W,H);
+  ctx.fillStyle="rgba(255,255,255,0.96)";
+  rr(50,150,380,560,18); ctx.fill();
+  ctx.strokeStyle="#f3b6cf"; ctx.lineWidth=3; ctx.stroke();
+  ctx.textAlign="center";
+  if(tablet==="home"){
+    ctx.fillStyle="#c2547e"; ctx.font="bold 24px Arial";
+    ctx.fillText("Планшет",240,196);
+    const tiles=[["furniture","🛋","Furniture store"],["telegram","✈️","Telegram"],["catshop","🐱","Cat shop"]];
+    tiles.forEach((t,i)=>{
+      const tx=80+i*112;
+      const locked=(t[0]==="catshop"&&dayNum<3);
+      ctx.fillStyle=locked?"rgba(240,240,240,0.9)":"#fff0f5";
+      rr(tx,230,96,96,14); ctx.fill();
+      ctx.strokeStyle="#e08aab"; ctx.lineWidth=2; ctx.stroke();
+      ctx.font="34px serif";
+      ctx.fillText(t[1],tx+48,278);
+      ctx.fillStyle=locked?"#8a6a4a":"#5a3b1e";
+      ctx.font="bold 12px Arial";
+      ctx.fillText(t[2],tx+48,306);
+      if(locked){
+        ctx.fillStyle="#8a6a4a"; ctx.font="11px Arial";
+        ctx.fillText("с 3 дня",tx+48,322);
+      }
+    });
+    panelButton(155,650,170,36,"× Закрыть",true,"#f3b6cf");
+  }else if(tablet==="furniture"){
+    ctx.fillStyle="#c2547e"; ctx.font="bold 22px Arial";
+    ctx.fillText("🛋 Furniture store",240,196);
+    panelButton(64,176,80,28,"← Назад",true,"#9fd0ea");
+    ctx.fillStyle="#8a6a4a"; ctx.font="14px Arial";
+    ctx.fillText("Купи мебель — она появится в пекарне",240,226);
+    const items=[["palm","🌴","Пальма",60],["painting","🖼","Картина 🍑",80],["carpet","🧶","Ковёр",100]];
+    items.forEach((it,i)=>{
+      const ry=268+66*i;
+      const owned={palm:havePalm,painting:havePainting,carpet:haveCarpet}[it[0]];
+      ctx.fillStyle="#fff0f5";
+      rr(70,ry-20,340,52,10); ctx.fill();
+      ctx.textAlign="left";
+      ctx.font="28px serif";
+      ctx.fillText(it[1],84,ry+10);
+      ctx.fillStyle="#5a3b1e"; ctx.font="bold 17px Arial";
+      ctx.fillText(it[2],128,ry+7);
+      ctx.textAlign="right";
+      if(owned){
+        ctx.fillStyle="#5cb85c"; ctx.font="bold 15px Arial";
+        ctx.fillText("Куплено ✓",398,ry+7);
+      }else{
+        ctx.fillStyle="#c2547e"; ctx.font="bold 17px Arial";
+        ctx.fillText(it[3]+"$",330,ry+7);
+      }
+      ctx.textAlign="center";
+      panelButton(70,ry+34,340,30,owned?"Уже стоит в пекарне":"Купить за "+it[3]+"$",!owned,"#7ec8e3");
+    });
+    panelButton(155,650,170,36,"× Закрыть",true,"#f3b6cf");
+  }else if(tablet==="telegram"){
+    ctx.fillStyle="#7ec8e3";
+    rr(50,150,380,56,18); ctx.fill();
+    ctx.fillRect(50,186,380,20);
+    ctx.fillStyle="#ffffff"; ctx.font="bold 20px Arial"; ctx.textAlign="center";
+    ctx.fillText("✈️ Telegram",240,186);
+    panelButton(64,220,84,28,"← Назад",true,"#a5d8f0");
+    const cool=dayNum-lastInviteDay;
+    const canInvite=cool>=3;
+    const coolText=canInvite?"Приглашения доступны":"Ожидание до дня "+(lastInviteDay+3);
+    ctx.fillStyle="#5a3b1e"; ctx.font="13px Arial";
+    ctx.fillText(coolText,240,268);
+    for(let i=0;i<2;i++){
+      const ry=310+74*i;
+      ctx.fillStyle="#fff0f5";
+      rr(70,ry-24,340,58,12); ctx.fill();
+      ctx.fillStyle=["#f28ba8","#8fd0ea"][i];
+      ctx.beginPath(); ctx.arc(104,ry,20,0,7); ctx.fill();
+      ctx.strokeStyle="#e08aab"; ctx.lineWidth=2; ctx.stroke();
+      ctx.fillStyle="#ffffff"; ctx.font="bold 16px Arial";
+      ctx.fillText("V",104,ry+5);
+      ctx.textAlign="left";
+      ctx.fillStyle="#5a3b1e"; ctx.font="bold 16px Arial";
+      ctx.fillText(VIP_NAMES[i],136,ry-6);
+      ctx.fillStyle="#8a6a4a"; ctx.font="12px Arial";
+      ctx.fillText("закажет 3 выпечки 💸",136,ry+12);
+      ctx.textAlign="center";
+      panelButton(282,ry-16,112,32,canInvite?"Пригласить":"Не сейчас",canInvite&&freeSeat()>=0,"#7ec8e3");
+    }
+    ctx.fillStyle="#8a6a4a"; ctx.font="12px Arial";
+    ctx.fillText("1 приглашение раз в 3 дня",240,492);
+    panelButton(155,650,170,36,"× Закрыть",true,"#f3b6cf");
+  }else if(tablet==="catshop"){
+    if(dayNum<3){
+      ctx.fillStyle="#c2547e"; ctx.font="bold 22px Arial";
+      ctx.fillText("🐱 Cat shop",240,196);
+      panelButton(64,176,80,28,"← Назад",true,"#9fd0ea");
+      ctx.font="50px serif";
+      ctx.fillText("🐾",240,330);
+      ctx.fillStyle="#8a6a4a"; ctx.font="bold 16px Arial";
+      ctx.fillText("Магазин откроется с 3 дня",240,380);
+      ctx.font="13px Arial";
+      ctx.fillText("Котята уже прогуливаются — заходи позже!",240,404);
+      panelButton(155,650,170,36,"× Закрыть",true,"#f3b6cf");
+    }else{
+      ctx.fillStyle="#c2547e"; ctx.font="bold 22px Arial";
+      ctx.fillText("🐱 Cat shop",240,196);
+      panelButton(64,176,80,28,"← Назад",true,"#9fd0ea");
+      ctx.fillStyle="#5a3b1e"; ctx.font="bold 16px Arial";
+      ctx.fillText("Коты: "+cats.length+" из 3",240,230);
+      for(let i=0;i<3;i++){
+        const cx=140+i*100;
+        if(i<cats.length){
+          drawCat({x:cx,y:260,col:cats[i].col,dark:cats[i].dark,stripes:cats[i].stripes,state:"pause",bob:i*2});
+        }else{
+          ctx.fillStyle="rgba(240,240,240,0.9)";
+          rr(cx-30,230,60,66,10); ctx.fill();
+          ctx.strokeStyle="#c98a3e"; ctx.lineWidth=1.5; ctx.stroke();
+          ctx.fillStyle="#8a6a4a"; ctx.font="30px serif";
+          ctx.fillText("➕",cx,272);
+        }
+      }
+      panelButton(70,340,340,32,cats.length>=3?"Котов максимум 3":"Купить кота — 60$",cats.length<3,"#7ec8e3");
+      panelButton(70,396,340,32,"Купить корм (пачка) — 5$",true,"#7ec8e3");
+      ctx.fillStyle="#8a6a4a"; ctx.font="12px Arial";
+      ctx.fillText("Миска: "+(catBowl.food?"полная 🍽":"пустая")+" · Запас на полке: "+catFood+" п.",240,448);
+      ctx.fillText("Кот ест 1 миску в день · пачка = 2 дня",240,466);
+      panelButton(70,490,340,32,havePost?"Когтеточка уже стоит":"Когтеточка — 25$",!havePost,"#7ec8e3");
+      panelButton(155,650,170,36,"× Закрыть",true,"#f3b6cf");
+    }
+  }
+}
+
+function drawShopPanel(){
+  ctx.fillStyle="rgba(255,255,255,0.93)";
+  rr(20,462,440,318,16); ctx.fill();
+  ctx.strokeStyle="#f3b6cf"; ctx.lineWidth=3; ctx.stroke();
+  ctx.textAlign="center";
+  ctx.fillStyle="#c2547e"; ctx.font="bold 22px Arial";
+  ctx.fillText("🌙 Ночная закупка · "+fmt(phaseTime),240,492);
+  ctx.fillStyle="#8a6a4a"; ctx.font="14px Arial";
+  ctx.fillText("Еда продаётся партиями по 5 штук —",240,514);
+  ctx.fillText("нажми на товар, чтобы купить партию",240,530);
+  ALL.forEach((s,i)=>{
+    const col=i%3, row=Math.floor(i/3);
+    const rx=42+col*140, ry=556+row*62;
+    const full=s.stock>=5;
+    ctx.fillStyle=full?"rgba(255,214,224,0.6)":"#fff0f5";
+    rr(rx,ry-20,126,52,10); ctx.fill();
+    ctx.textAlign="left";
+    ctx.font="24px serif";
+    ctx.fillText(s.emoji,rx+8,ry+10);
+    ctx.fillStyle="#5a3b1e"; ctx.font="bold 13px Arial";
+    ctx.fillText(s.name,rx+38,ry+2);
+    ctx.fillStyle="#c2547e"; ctx.font="bold 14px Arial";
+    ctx.fillText(s.buy+"$",rx+38,ry+20);
+    ctx.fillStyle="#7a4a12"; ctx.font="bold 12px Arial";
+    ctx.fillText("×"+s.stock,rx+96,ry+20);
+    ctx.textAlign="center";
+  });
+  ctx.fillStyle="#7ec8e3";
+  rr(150,736,180,36,12); ctx.fill();
+  ctx.fillStyle="#ffffff"; ctx.font="bold 16px Arial";
+  ctx.fillText("Открыть магазин ▶",240,759);
+}
+
+function drawFlashes(){
+  for(const f of flashes){
+    ctx.strokeStyle="rgba(255,60,60,"+Math.min(1,f.t*3)+")";
+    ctx.lineWidth=5;
+    rr(f.x-40,f.y-22,80,86,16); ctx.stroke();
+  }
+}
+
+function drawOverlay(){
+  ctx.fillStyle="rgba(255,214,224,0.9)";
+  ctx.fillRect(0,0,W,H);
+  ctx.textAlign="center";
+  ctx.fillStyle="#c2547e";
+  ctx.font="bold 34px Arial";
+  ctx.fillText("Cake Shop",W/2,190);
+  ctx.font="26px serif";
+  ctx.fillText("🧁 🎂 🍩 🥐 🍪",W/2,232);
+  ctx.fillStyle="#8a4a66";
+  ctx.font="18px Arial";
+  const lines=[
+    "К тебе приходят гости — они заказывают выпечку.",
+    "Полки полны с самого первого дня!",
+    "",
+    "☀️ День длится 1 минуту. Полка вмещает 5 порций:",
+    "как только еда кончится — жди ночи закупки.",
+    "",
+    "🌙 Ночью закупай партии выпечки и новинки.",
+    "📱 Тапни по планшету на столике: там мебель,",
+    "Telegram с VIP-гостями и Cat shop (с 3 дня) —",
+    "котята, когтеточка и корм для них.",
+    "",
+    "Нажми на экран, чтобы начать 💰"
+  ];
+  lines.forEach((s,i)=>ctx.fillText(s,W/2,268+i*27));
+}
+
+function draw(){
+  ctx.save();
+  if(shake>0)ctx.translate((Math.random()-0.5)*6,(Math.random()-0.5)*6);
+  ctx.clearRect(-10,-10,W+20,H+20);
+  drawWall();
+  drawSign();
+  drawPotShelf();
+  if(havePainting)drawPainting();
+  drawClock();
+  drawWindow();
+  drawShelf(SHELF2_Y,EXTRA);
+  if(!EXTRA.some(e=>e.stock>0)&&EXTRA.every(e=>e.stock<=0)){
+    ctx.fillStyle="rgba(122,74,18,0.4)";
+    ctx.font="14px Arial";
+    ctx.textAlign="center";
+    ctx.fillText("новинки появятся здесь",W/2,SHELF2_Y+30);
+  }
+  drawShelf(SHELF1_Y,CAKES);
+  ctx.fillStyle="#e8c49a"; ctx.fillRect(0,FLOOR_Y,W,COUNTER_Y-FLOOR_Y);
+  ctx.fillStyle="rgba(0,0,0,0.07)";
+  for(let x=0;x<W;x+=60)ctx.fillRect(x,FLOOR_Y,30,COUNTER_Y-FLOOR_Y);
+  if(haveCarpet)drawCarpet();
+  drawMat();
+  if(havePalm)drawPalm();
+  if(havePost)drawPost();
+  if(haveBowl)drawBowl();
+  drawPoufs();
+  customers.forEach(drawPerson);
+  for(const c of cats)drawCat(c);
+  drawTable();
+  drawTablet();
+  drawRegister();
+  drawCoins();
+  drawFlashes();
+  drawHUD();
+  if(phase==="shop")drawShopPanel();
+  ctx.restore();
+  if(tablet)drawTabletUI();
+  if(!started)drawOverlay();
+}
+
+function frame(ts){
+  const dt=Math.min(0.05,(ts-last)/1000||0); last=ts;
+  if(started)update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+cvs.addEventListener("pointerdown",function(e){
+  const r=cvs.getBoundingClientRect();
+  const x=(e.clientX-r.left)*W/r.width;
+  const y=(e.clientY-r.top)*H/r.height;
+  if(!started){started=true;return;}
+  if(tablet){
+    if(tablet==="home"){
+      if(x>=155&&x<=325&&y>=650&&y<=686){tablet=null;return;}
+      const tiles=[["furniture",80,230,96,96],["telegram",192,230,96,96],["catshop",304,230,96,96]];
+      for(const t of tiles){
+        if(t[0]==="catshop"&&dayNum<3)continue;
+        if(x>=t[1]&&x<=t[1]+t[3]&&y>=t[2]&&y<=t[2]+t[4]){tablet=t[0];return;}
+      }
+    }else if(tablet==="furniture"){
+      if(x>=64&&x<=144&&y>=176&&y<=204){tablet="home";return;}
+      if(x>=155&&x<=325&&y>=650&&y<=686){tablet=null;return;}
+      const items=[["palm",268],["painting",334],["carpet",400]];
+      for(const it of items){
+        const ry=it[1];
+        if(x>=70&&x<=410&&y>=ry+34&&y<=ry+64){buyFurniture(it[0]);return;}
+      }
+    }else if(tablet==="telegram"){
+      if(x>=64&&x<=148&&y>=220&&y<=248){tablet="home";return;}
+      if(x>=155&&x<=325&&y>=650&&y<=686){tablet=null;return;}
+      if(dayNum-lastInviteDay<3)return;
+      for(let i=0;i<2;i++){
+        const ry=310+74*i;
+        if(x>=282&&x<=394&&y>=ry-16&&y<=ry+16){
+          if(spawnVIP()){lastInviteDay=dayNum;}
+          else shake=0.25;
+          return;
+        }
+      }
+    }else if(tablet==="catshop"){
+      if(x>=64&&x<=144&&y>=176&&y<=204){tablet="home";return;}
+      if(x>=155&&x<=325&&y>=650&&y<=686){tablet=null;return;}
+      if(dayNum<3)return;
+      if(x>=70&&x<=410&&y>=340&&y<=372){buyCat();return;}
+      if(x>=70&&x<=410&&y>=396&&y<=428){buyCatFood();return;}
+      if(x>=70&&x<=410&&y>=490&&y<=522){buyPost();return;}
+    }
+    return;
+  }
+  if(phase==="day"&&x>=88&&x<=130&&y>=528&&y<=566){tablet="home";return;}
+  if(phase==="shop"){
+    for(let i=0;i<ALL.length;i++){
+      const col=i%3, row=Math.floor(i/3);
+      const rx=42+col*140, ry=556+row*62;
+      if(x>=rx&&x<=rx+126&&y>=ry-20&&y<=ry+32){buyFoodBatch(ALL[i]);return;}
+    }
+    if(x>=150&&x<=330&&y>=736&&y<=772){dayNum++;phase="day";phaseTime=DAY_LEN;spawnTimer=3;for(const c of cats)c.ateToday=false;}
+    return;
+  }
+  for(const c of CAKES){
+    if(Math.abs(x-c.x)<46&&y>SHELF1_Y-30&&y<SHELF1_Y+60){serve(c);return;}
+  }
+  for(const e of EXTRA){
+    if(Math.abs(x-e.x)<46&&y>SHELF2_Y-30&&y<SHELF2_Y+60){serve(e);return;}
+  }
+});
+</script>
+</body>
+</html>
